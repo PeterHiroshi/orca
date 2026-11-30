@@ -161,7 +161,7 @@ export const createRemoteServerUpdatesSlice: StateCreator<
     // An update that claimed a server after this mark, and still owns it, outranks this refresh;
     // every other targeted listed server this refresh owns and settles before it returns.
     const begun = writes.mark()
-    get().setRuntimeEnvironments(await window.api.runtimeEnvironments.list())
+    get().setRuntimeEnvironments(await get().listRuntimeEnvironments())
     const environments = get().runtimeEnvironments.filter(isListedRemoteServer)
     const previous = get().remoteServerUpdates
     const batchRunning = get().remoteServerUpdatesRunning
