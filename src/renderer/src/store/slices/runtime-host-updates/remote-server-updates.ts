@@ -1,7 +1,10 @@
 import type { StateCreator } from 'zustand'
 import type { AppState } from '../../types'
 import type { RemoteServerUpdaterSnapshot } from '../../../../../shared/remote-runtime/host-catalog/remote-server-update'
-import { isListedRemoteServer } from '../../../../../shared/remote-runtime/host-catalog/runtime-environments'
+import {
+  isListedRemoteServer,
+  type PublicKnownRuntimeEnvironment
+} from '../../../../../shared/remote-runtime/host-catalog/runtime-environments'
 import type { RuntimeRpcResponse } from '../../../../../shared/remote-runtime/rpc/runtime-rpc-envelope'
 import type { RuntimeStatus } from '../../../../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import type { UpdateCheckOptions } from '../../../../../shared/updater/update-status-types'
@@ -15,8 +18,24 @@ import {
 } from '../../../../../shared/remote-runtime/host-updates/remote-server-update-coordinator'
 import { remoteServerUpdateErrorMessage } from '@/runtime/hosts/updates/remote-server-update-errors'
 import { runRemoteServerUpdateBatch } from '@/runtime/hosts/updates/remote-server-update-batch'
+import {
+  isRemoteServerUpdateActionable,
+  isRemoteServerUpdateWithdrawn
+} from './remote-server-update-eligibility'
+import { reconcileObservedRemoteServerUpdate } from './remote-server-update-reconcile'
+import {
+  createRemoteServerUpdateRefreshQueue,
+  type RemoteServerUpdateRefreshMode
+} from './remote-server-update-refresh-queue'
 
 const MAX_CONCURRENT_REMOTE_SERVER_UPDATES = 2
+
+const UPDATE_RUNNING_PHASES: ReadonlySet<RemoteServerUpdateEntry['phase']> = new Set([
+  'queued',
+  'checking-update',
+  'downloading',
+  'restarting'
+])
 
 function callRemoteUpdater<TResult>(
   environmentId: string,
@@ -58,7 +77,10 @@ export type RemoteServerUpdatesSlice = {
   remoteServerUpdateDialogOpen: boolean
   remoteServerUpdatesLastCheckedAt: number | null
   setRemoteServerUpdateDialogOpen: (open: boolean) => void
-  refreshRemoteServerUpdates: (options?: UpdateCheckOptions) => Promise<void>
+  refreshRemoteServerUpdates: (
+    options?: UpdateCheckOptions,
+    mode?: RemoteServerUpdateRefreshMode
+  ) => Promise<void>
   startRemoteServerUpdates: (environmentIds?: readonly string[]) => Promise<void>
 }
 
@@ -67,115 +89,153 @@ export const createRemoteServerUpdatesSlice: StateCreator<
   [],
   [],
   RemoteServerUpdatesSlice
-> = (set, get) => ({
-  remoteServerUpdates: new Map(),
-  remoteServerUpdateCheckOptions: null,
-  remoteServerUpdatesChecking: false,
-  remoteServerUpdatesRunning: false,
-  remoteServerUpdateDialogOpen: false,
-  remoteServerUpdatesLastCheckedAt: null,
-
-  setRemoteServerUpdateDialogOpen: (open) =>
-    set({
-      remoteServerUpdateDialogOpen: open,
-      ...(open ? {} : { remoteServerUpdateCheckOptions: null })
-    }),
-
-  refreshRemoteServerUpdates: async (options) => {
-    if (get().remoteServerUpdatesChecking || get().remoteServerUpdatesRunning) {
-      return
-    }
-    const checkOptions = options
-      ? {
-          includePrerelease: Boolean(options.includePrerelease),
-          includePerfPrerelease: Boolean(options.includePerfPrerelease)
-        }
-      : undefined
+> = (set, get) => {
+  const runRefreshPass = async (
+    checkOptions: UpdateCheckOptions | undefined,
+    environmentIds: ReadonlySet<string> | null
+  ): Promise<void> => {
     set({
       remoteServerUpdatesChecking: true,
       ...(checkOptions ? { remoteServerUpdateCheckOptions: checkOptions } : {})
     })
-    try {
-      const listed = await window.api.runtimeEnvironments.list()
-      const environments = listed.filter(isListedRemoteServer)
-      get().setRuntimeEnvironments(listed)
-      const previous = get().remoteServerUpdates
-      const initial = new Map(
-        environments.map((environment) => {
-          const existing = previous.get(environment.id)
-          return [
-            environment.id,
-            existing
-              ? { ...existing, name: environment.name }
-              : checkingRemoteServerUpdateEntry(environment)
-          ]
-        })
-      )
-      set({ remoteServerUpdates: initial })
-      const clientVersion = await window.api.updater.getVersion()
-      await Promise.allSettled(
-        environments.map(async (environment) => {
-          const entry = await inspectRemoteServerUpdate(
-            environment,
-            clientVersion,
-            transport,
-            checkOptions
-          )
-          set((state) => {
-            const next = new Map(state.remoteServerUpdates)
-            next.set(environment.id, entry)
-            return { remoteServerUpdates: next }
-          })
-        })
-      )
-      set({ remoteServerUpdatesLastCheckedAt: Date.now() })
-    } finally {
-      set({ remoteServerUpdatesChecking: false })
-    }
-  },
-
-  startRemoteServerUpdates: async (environmentIds) => {
-    if (get().remoteServerUpdatesRunning) {
-      return
-    }
-    const selected = new Set(environmentIds ?? [])
-    const checkOptions = get().remoteServerUpdateCheckOptions
-    const entries = [...get().remoteServerUpdates.values()].filter(
-      (entry) =>
-        (entry.phase === 'available' || entry.phase === 'failed') &&
-        (selected.size === 0 || selected.has(entry.environmentId))
-    )
-    if (entries.length === 0) {
-      return
-    }
-    set((state) => {
-      const next = new Map(state.remoteServerUpdates)
-      for (const entry of entries) {
-        next.set(entry.environmentId, { ...entry, phase: 'queued', error: null })
+    get().setRuntimeEnvironments(await window.api.runtimeEnvironments.list())
+    const environments = get().runtimeEnvironments.filter(isListedRemoteServer)
+    const previous = get().remoteServerUpdates
+    const targetedEnvironments: PublicKnownRuntimeEnvironment[] = []
+    const initial = new Map<string, RemoteServerUpdateEntry>()
+    let changed = environmentIds === null
+    for (const environment of environments) {
+      const existing = previous.get(environment.id)
+      const targeted = environmentIds === null || environmentIds.has(environment.id)
+      if (targeted && (!existing || !UPDATE_RUNNING_PHASES.has(existing.phase))) {
+        targetedEnvironments.push(environment)
       }
-      return { remoteServerUpdates: next, remoteServerUpdatesRunning: true }
-    })
-    try {
-      await runRemoteServerUpdateBatch(
-        entries,
-        MAX_CONCURRENT_REMOTE_SERVER_UPDATES,
-        async (entry) => {
-          await runRemoteServerUpdate(
+      if (existing) {
+        const kept =
+          existing.name === environment.name ? existing : { ...existing, name: environment.name }
+        if (kept !== existing) {
+          changed = true
+        }
+        initial.set(environment.id, kept)
+      } else if (targeted) {
+        changed = true
+        initial.set(environment.id, checkingRemoteServerUpdateEntry(environment))
+      }
+    }
+    if (changed || initial.size !== previous.size) {
+      set({ remoteServerUpdates: initial })
+    }
+    const clientVersion = await window.api.updater.getVersion()
+    await Promise.allSettled(
+      targetedEnvironments.map(async (environment) => {
+        const observed = await inspectRemoteServerUpdate(
+          environment,
+          clientVersion,
+          transport,
+          checkOptions
+        )
+        set((state) => {
+          const existing = state.remoteServerUpdates.get(environment.id)
+          if (existing && UPDATE_RUNNING_PHASES.has(existing.phase)) {
+            return state
+          }
+          const entry = reconcileObservedRemoteServerUpdate(existing, observed, checkOptions)
+          if (entry === existing) {
+            return state
+          }
+          const next = new Map(state.remoteServerUpdates)
+          next.set(environment.id, entry)
+          return { remoteServerUpdates: next }
+        })
+      })
+    )
+    set({ remoteServerUpdatesLastCheckedAt: Date.now() })
+  }
+
+  const refreshQueue = createRemoteServerUpdateRefreshQueue({
+    isBatchRunning: () => get().remoteServerUpdatesRunning,
+    isChecking: () => get().remoteServerUpdatesChecking,
+    runPass: runRefreshPass,
+    onIdle: () => set({ remoteServerUpdatesChecking: false })
+  })
+
+  return {
+    remoteServerUpdates: new Map(),
+    remoteServerUpdateCheckOptions: null,
+    remoteServerUpdatesChecking: false,
+    remoteServerUpdatesRunning: false,
+    remoteServerUpdateDialogOpen: false,
+    remoteServerUpdatesLastCheckedAt: null,
+
+    setRemoteServerUpdateDialogOpen: (open) =>
+      set({
+        remoteServerUpdateDialogOpen: open,
+        ...(open ? {} : { remoteServerUpdateCheckOptions: null })
+      }),
+
+    refreshRemoteServerUpdates: (options, mode) => refreshQueue.request(options, mode),
+
+    startRemoteServerUpdates: async (environmentIds) => {
+      if (get().remoteServerUpdatesRunning) {
+        return
+      }
+      const selected = new Set(environmentIds ?? [])
+      const state = get()
+      const checkOptions = state.remoteServerUpdateCheckOptions
+      const entries = [...state.remoteServerUpdates.values()].filter(
+        (entry) =>
+          isRemoteServerUpdateActionable(
             entry,
-            transport,
-            (progress) => {
-              set((state) => {
-                const next = new Map(state.remoteServerUpdates)
-                next.set(entry.environmentId, progress)
+            state.runtimeStatusByEnvironmentId.get(entry.environmentId)
+          ) &&
+          (selected.size === 0 || selected.has(entry.environmentId))
+      )
+      if (entries.length === 0) {
+        return
+      }
+      set((current) => {
+        const next = new Map(current.remoteServerUpdates)
+        for (const entry of entries) {
+          next.set(entry.environmentId, { ...entry, phase: 'queued', error: null })
+        }
+        return { remoteServerUpdates: next, remoteServerUpdatesRunning: true }
+      })
+      try {
+        await runRemoteServerUpdateBatch(
+          entries,
+          MAX_CONCURRENT_REMOTE_SERVER_UPDATES,
+          async (entry) => {
+            const current = get()
+            if (
+              isRemoteServerUpdateWithdrawn(
+                current.runtimeStatusByEnvironmentId.get(entry.environmentId)
+              )
+            ) {
+              set((latest) => {
+                const next = new Map(latest.remoteServerUpdates)
+                next.set(entry.environmentId, entry)
                 return { remoteServerUpdates: next }
               })
-            },
-            checkOptions ? { checkOptions } : undefined
-          )
-        }
-      )
-    } finally {
-      set({ remoteServerUpdatesRunning: false, remoteServerUpdatesLastCheckedAt: Date.now() })
+              return
+            }
+            await runRemoteServerUpdate(
+              entry,
+              transport,
+              (progress) => {
+                set((latest) => {
+                  const next = new Map(latest.remoteServerUpdates)
+                  next.set(entry.environmentId, progress)
+                  return { remoteServerUpdates: next }
+                })
+              },
+              checkOptions ? { checkOptions } : undefined
+            )
+          }
+        )
+      } finally {
+        set({ remoteServerUpdatesRunning: false, remoteServerUpdatesLastCheckedAt: Date.now() })
+        refreshQueue.drainAfterBatch()
+      }
     }
   }
-})
+}
