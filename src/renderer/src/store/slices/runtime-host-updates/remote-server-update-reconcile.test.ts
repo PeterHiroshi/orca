@@ -340,7 +340,8 @@ describe('R-01: explicit feed results and refresh purposes stay intact', () => {
         selector: ID,
         method: 'updater.check',
         params: { includePrerelease: true, includePerfPrerelease: false },
-        timeoutMs: 15_000
+        timeoutMs: 15_000,
+        expectedEnvironmentPairingRevision: 1
       }
     ])
     expect(store.getState().remoteServerUpdates.get(ID)).toMatchObject({

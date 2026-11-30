@@ -196,7 +196,8 @@ describe('passive dialog open joins an in-flight explicit update check', () => {
         selector: ID,
         method: 'updater.check',
         params: { includePrerelease: true, includePerfPrerelease: false },
-        timeoutMs: 15_000
+        timeoutMs: 15_000,
+        expectedEnvironmentPairingRevision: 1
       }
     ])
     expect(useAppStore.getState().remoteServerUpdates.get(ID)).toMatchObject({
@@ -254,7 +255,8 @@ describe('passive dialog open joins an in-flight explicit update check', () => {
         selector: ID,
         method: 'updater.check',
         params: { includePrerelease: true, includePerfPrerelease: false },
-        timeoutMs: 15_000
+        timeoutMs: 15_000,
+        expectedEnvironmentPairingRevision: 1
       }
     ])
     expect(useAppStore.getState().remoteServerUpdates.get(ID)).toMatchObject({
