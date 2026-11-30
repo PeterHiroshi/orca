@@ -93,7 +93,7 @@ export const createRemoteServerUpdatesSlice: StateCreator<
   const runRefreshPass = async (
     checkOptions: UpdateCheckOptions | undefined,
     environmentIds: ReadonlySet<string> | null
-  ): Promise<void> => {
+  ): Promise<readonly string[]> => {
     set({
       remoteServerUpdatesChecking: true,
       ...(checkOptions ? { remoteServerUpdateCheckOptions: checkOptions } : {})
@@ -101,7 +101,9 @@ export const createRemoteServerUpdatesSlice: StateCreator<
     get().setRuntimeEnvironments(await window.api.runtimeEnvironments.list())
     const environments = get().runtimeEnvironments.filter(isListedRemoteServer)
     const previous = get().remoteServerUpdates
+    const batchRunning = get().remoteServerUpdatesRunning
     const targetedEnvironments: PublicKnownRuntimeEnvironment[] = []
+    const skippedExplicitIds: string[] = []
     const initial = new Map<string, RemoteServerUpdateEntry>()
     let changed = environmentIds === null
     for (const environment of environments) {
@@ -109,6 +111,8 @@ export const createRemoteServerUpdatesSlice: StateCreator<
       const targeted = environmentIds === null || environmentIds.has(environment.id)
       if (targeted && (!existing || !UPDATE_RUNNING_PHASES.has(existing.phase))) {
         targetedEnvironments.push(environment)
+      } else if (targeted && checkOptions && batchRunning) {
+        skippedExplicitIds.push(environment.id)
       }
       if (existing) {
         const kept =
@@ -125,31 +129,41 @@ export const createRemoteServerUpdatesSlice: StateCreator<
     if (changed || initial.size !== previous.size) {
       set({ remoteServerUpdates: initial })
     }
-    const clientVersion = await window.api.updater.getVersion()
-    await Promise.allSettled(
-      targetedEnvironments.map(async (environment) => {
-        const observed = await inspectRemoteServerUpdate(
-          environment,
-          clientVersion,
-          transport,
-          checkOptions
-        )
-        set((state) => {
-          const existing = state.remoteServerUpdates.get(environment.id)
-          if (existing && UPDATE_RUNNING_PHASES.has(existing.phase)) {
-            return state
+    if (targetedEnvironments.length > 0) {
+      const clientVersion = await window.api.updater.getVersion()
+      await Promise.allSettled(
+        targetedEnvironments.map(async (environment) => {
+          const observed = await inspectRemoteServerUpdate(
+            environment,
+            clientVersion,
+            transport,
+            checkOptions
+          )
+          let deferred = false
+          set((state) => {
+            const existing = state.remoteServerUpdates.get(environment.id)
+            if (existing && UPDATE_RUNNING_PHASES.has(existing.phase)) {
+              deferred = Boolean(checkOptions && state.remoteServerUpdatesRunning)
+              return state
+            }
+            const entry = reconcileObservedRemoteServerUpdate(existing, observed, checkOptions)
+            if (entry === existing) {
+              return state
+            }
+            const next = new Map(state.remoteServerUpdates)
+            next.set(environment.id, entry)
+            return { remoteServerUpdates: next }
+          })
+          if (deferred) {
+            skippedExplicitIds.push(environment.id)
           }
-          const entry = reconcileObservedRemoteServerUpdate(existing, observed, checkOptions)
-          if (entry === existing) {
-            return state
-          }
-          const next = new Map(state.remoteServerUpdates)
-          next.set(environment.id, entry)
-          return { remoteServerUpdates: next }
         })
-      })
-    )
-    set({ remoteServerUpdatesLastCheckedAt: Date.now() })
+      )
+    }
+    if (targetedEnvironments.length > 0 || skippedExplicitIds.length === 0) {
+      set({ remoteServerUpdatesLastCheckedAt: Date.now() })
+    }
+    return skippedExplicitIds
   }
 
   const refreshQueue = createRemoteServerUpdateRefreshQueue({

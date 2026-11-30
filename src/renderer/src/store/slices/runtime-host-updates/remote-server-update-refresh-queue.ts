@@ -75,7 +75,7 @@ export function createRemoteServerUpdateRefreshQueue(deps: {
   runPass: (
     checkOptions: UpdateCheckOptions | undefined,
     environmentIds: ReadonlySet<string> | null
-  ) => Promise<void>
+  ) => Promise<readonly string[] | void>
   onIdle: () => void
 }) {
   let active = false
@@ -84,12 +84,13 @@ export function createRemoteServerUpdateRefreshQueue(deps: {
 
   const enqueue = (
     options: UpdateCheckOptions | undefined,
-    environmentIds: ReadonlySet<string> | null
+    environmentIds: ReadonlySet<string> | null,
+    preserveExistingOptions = false
   ): Promise<void> => {
     const purpose: RefreshPurpose = options ? 'explicit' : 'plain'
     const existing = pending.find((item) => item.purpose === purpose)
     if (existing) {
-      if (purpose === 'explicit') {
+      if (purpose === 'explicit' && !preserveExistingOptions) {
         existing.options = options
       }
       existing.environmentIds = mergeScope(existing.environmentIds, environmentIds)
@@ -111,11 +112,26 @@ export function createRemoteServerUpdateRefreshQueue(deps: {
       let current: PendingPass | null = initial
       try {
         while (current) {
+          let deferred: readonly string[] | undefined
           try {
-            await deps.runPass(normalizeCheckOptions(current.options), current.environmentIds)
-            current.resolve()
+            const result = await deps.runPass(
+              normalizeCheckOptions(current.options),
+              current.environmentIds
+            )
+            deferred = current.options && result && result.length > 0 ? result : undefined
           } catch (error) {
             current.reject(error)
+            if (pending.length === 0 || deps.isBatchRunning()) {
+              break
+            }
+            current = pending.shift() ?? null
+            continue
+          }
+          if (deferred) {
+            const queued = enqueue(current.options, new Set(deferred), true)
+            queued.then(current.resolve, current.reject)
+          } else {
+            current.resolve()
           }
           // Preserve queued passes when an update batch started meanwhile; batch finalization drains them.
           if (pending.length === 0 || deps.isBatchRunning()) {

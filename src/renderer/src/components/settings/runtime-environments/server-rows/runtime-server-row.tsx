@@ -128,7 +128,7 @@ export function RuntimeServerRow({
     row.connectionState === 'runtime-unavailable' ||
     row.connectionState === 'workspace-window-closed'
   const primary: 'managed' | 'repair' | 'update' | 'connect' | 'retry' | 'recheck' | null =
-    managed && managedServerHasPrimaryAction(managed)
+    managed && managedServerHasPrimaryAction(managed, row.updateWithdrawn)
       ? 'managed'
       : row.accessRevoked && repairable
         ? 'repair'
@@ -186,7 +186,7 @@ export function RuntimeServerRow({
   )
   const availableText =
     getRuntimeServerAvailableUpdateText(remoteUpdate, t) ??
-    (managed?.status?.availableUpdate
+    (managed?.status?.availableUpdate && !row.updateWithdrawn
       ? t('auto.components.settings.RemoteServerUpdateStatus.available', 'Update available')
       : null)
   const availableVersion =
@@ -239,7 +239,7 @@ export function RuntimeServerRow({
 
   const primaryAction =
     primary === 'managed' && managed ? (
-      <ManagedServerPrimaryAction lifecycle={managed} />
+      <ManagedServerPrimaryAction lifecycle={managed} updateWithdrawn={row.updateWithdrawn} />
     ) : primary === 'repair' ? (
       <Button
         type="button"
@@ -285,7 +285,7 @@ export function RuntimeServerRow({
   const footer =
     pendingSshAccess ||
     expanded ||
-    (managed && managedServerHasConfirmation(managed, managedForgettable)) ? (
+    (managed && managedServerHasConfirmation(managed, managedForgettable, row.updateWithdrawn)) ? (
       <>
         {pendingSshAccess && sshAccessApi ? (
           <RuntimeSshAccessControl
@@ -296,7 +296,11 @@ export function RuntimeServerRow({
           />
         ) : null}
         {managed ? (
-          <ManagedServerConfirmations lifecycle={managed} forgettable={managedForgettable} />
+          <ManagedServerConfirmations
+            lifecycle={managed}
+            forgettable={managedForgettable}
+            updateWithdrawn={row.updateWithdrawn}
+          />
         ) : null}
         {expanded ? (
           <RuntimeServerRowDetails
@@ -356,7 +360,11 @@ export function RuntimeServerRow({
             connectDisabled={row.connectionState === 'checking'}
             managedItems={
               managed ? (
-                <ManagedServerMenuItems lifecycle={managed} forgettable={managedForgettable} />
+                <ManagedServerMenuItems
+                  lifecycle={managed}
+                  forgettable={managedForgettable}
+                  updateWithdrawn={row.updateWithdrawn}
+                />
               ) : null
             }
             onUpdate={onOpenUpdate}

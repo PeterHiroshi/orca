@@ -102,8 +102,12 @@ export function ManagedServerDetailLines({
 }
 
 // Why not during a migration: an update restarting the server would race its cutover.
-function managedServerUpdateOffered(lifecycle: ManagedServerLifecycle): boolean {
+function managedServerUpdateOffered(
+  lifecycle: ManagedServerLifecycle,
+  updateWithdrawn = false
+): boolean {
   return (
+    !updateWithdrawn &&
     lifecycle.recovery === null &&
     !lifecycle.status?.migration &&
     Boolean(lifecycle.status?.availableUpdate) &&
@@ -111,24 +115,29 @@ function managedServerUpdateOffered(lifecycle: ManagedServerLifecycle): boolean 
   )
 }
 
-export function managedServerHasPrimaryAction(lifecycle: ManagedServerLifecycle): boolean {
+export function managedServerHasPrimaryAction(
+  lifecycle: ManagedServerLifecycle,
+  updateWithdrawn = false
+): boolean {
   const { recovery } = lifecycle
   return (
     (recovery !== null &&
       (recovery.operation === 'decommission' || !lifecycle.confirmingRestore)) ||
-    managedServerUpdateOffered(lifecycle)
+    managedServerUpdateOffered(lifecycle, updateWithdrawn)
   )
 }
 
 /** Recovery takes the row's primary slot; Cancel stop wins while a stop is half done. */
 export function ManagedServerPrimaryAction({
-  lifecycle
+  lifecycle,
+  updateWithdrawn = false
 }: {
   lifecycle: ManagedServerLifecycle
+  updateWithdrawn?: boolean
 }): React.JSX.Element | null {
   const t = useTranslate()
   const { recovery, busy, run } = lifecycle
-  if (!recovery && managedServerUpdateOffered(lifecycle)) {
+  if (!recovery && managedServerUpdateOffered(lifecycle, updateWithdrawn)) {
     return (
       <Button
         type="button"
@@ -142,7 +151,7 @@ export function ManagedServerPrimaryAction({
       </Button>
     )
   }
-  if (!recovery || !managedServerHasPrimaryAction(lifecycle)) {
+  if (!recovery || !managedServerHasPrimaryAction(lifecycle, updateWithdrawn)) {
     return null
   }
   const cancelStop = recovery.operation === 'decommission'
@@ -207,10 +216,11 @@ export function managedServerForgettable(
 
 export function managedServerHasConfirmation(
   lifecycle: ManagedServerLifecycle,
-  forgettable: boolean
+  forgettable: boolean,
+  updateWithdrawn = false
 ): boolean {
   return (
-    lifecycle.confirmingForceUpdate !== null ||
+    (!updateWithdrawn && lifecycle.confirmingForceUpdate !== null) ||
     lifecycle.confirmingStop ||
     (forgettable && lifecycle.confirmingForget) ||
     (lifecycle.recovery !== null && lifecycle.confirmingRestore)
@@ -219,15 +229,17 @@ export function managedServerHasConfirmation(
 
 export function ManagedServerConfirmations({
   lifecycle,
-  forgettable
+  forgettable,
+  updateWithdrawn = false
 }: {
   lifecycle: ManagedServerLifecycle
   forgettable: boolean
+  updateWithdrawn?: boolean
 }): React.JSX.Element | null {
   const t = useTranslate()
   const { recovery, busy, run } = lifecycle
   const disabled = busy !== null
-  const forceUpdate = lifecycle.confirmingForceUpdate
+  const forceUpdate = updateWithdrawn ? null : lifecycle.confirmingForceUpdate
   if (forceUpdate) {
     return (
       <ConfirmStrip
@@ -310,10 +322,12 @@ export function ManagedServerConfirmations({
 
 export function ManagedServerMenuItems({
   lifecycle,
-  forgettable
+  forgettable,
+  updateWithdrawn = false
 }: {
   lifecycle: ManagedServerLifecycle
   forgettable: boolean
+  updateWithdrawn?: boolean
 }): React.JSX.Element {
   const t = useTranslate()
   const { status, recovery, busy, run } = lifecycle
@@ -324,13 +338,15 @@ export function ManagedServerMenuItems({
         <RefreshCw />
         {t('auto.components.settings.managedServers.row.refresh', 'Refresh status')}
       </DropdownMenuItem>
-      <DropdownMenuItem disabled={disabled} onSelect={() => void run('update')}>
-        <ArrowUpCircle />
-        {t(
-          'auto.components.settings.managedServers.row.updateOrcaOnHost',
-          'Update Orca on this host'
-        )}
-      </DropdownMenuItem>
+      {!updateWithdrawn ? (
+        <DropdownMenuItem disabled={disabled} onSelect={() => void run('update')}>
+          <ArrowUpCircle />
+          {t(
+            'auto.components.settings.managedServers.row.updateOrcaOnHost',
+            'Update Orca on this host'
+          )}
+        </DropdownMenuItem>
+      ) : null}
       {status?.rollbackAvailable ? (
         <DropdownMenuItem disabled={disabled} onSelect={() => void run('rollback')}>
           <RotateCcw />
