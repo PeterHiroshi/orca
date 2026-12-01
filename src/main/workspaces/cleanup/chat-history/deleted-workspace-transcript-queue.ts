@@ -95,7 +95,9 @@ async function loadPersistedQueue(state: QueueState): Promise<void> {
         typeof item.worktreeId === 'string' &&
         Array.isArray(item.cwds) &&
         typeof item.workspaceCreatedAt === 'number' &&
-        Number.isFinite(item.workspaceCreatedAt)
+        Number.isFinite(item.workspaceCreatedAt) &&
+        typeof item.workspaceDeletedAt === 'number' &&
+        Number.isFinite(item.workspaceDeletedAt)
       ) {
         const cwds = item.cwds.filter((cwd: unknown): cwd is string => typeof cwd === 'string')
         if (cwds.length > 0 && !state.pending.has(item.worktreeId)) {
@@ -103,6 +105,7 @@ async function loadPersistedQueue(state: QueueState): Promise<void> {
             worktreeId: item.worktreeId,
             cwds,
             workspaceCreatedAt: item.workspaceCreatedAt,
+            workspaceDeletedAt: item.workspaceDeletedAt,
             ...(typeof item.retryAfter === 'number' && Number.isFinite(item.retryAfter)
               ? { retryAfter: item.retryAfter }
               : {})

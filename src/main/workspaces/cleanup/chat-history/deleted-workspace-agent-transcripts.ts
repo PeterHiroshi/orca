@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
+import { AI_VAULT_SCOPE_PATHS_MAX_COUNT } from '../../../../shared/ai-vault/contracts/ai-vault-types'
 import {
   LOCAL_EXECUTION_HOST_ID,
   normalizeExecutionHostId,
@@ -45,6 +46,8 @@ export type DeletedWorkspaceTranscriptTarget = {
   cwds: readonly string[]
   /** When this workspace instance was created; transcripts older than this belong to an earlier occupant. */
   workspaceCreatedAt?: number
+  /** When this workspace instance was deleted; transcripts written after this belong to a later occupant. */
+  workspaceDeletedAt?: number
 }
 
 export type DeletedWorkspaceBatchSweepResult = ChatHistorySweepResult & {
@@ -58,7 +61,10 @@ function belongsToWorkspaceInstance(
 ): boolean {
   if (
     typeof target.workspaceCreatedAt !== 'number' ||
-    !Number.isFinite(target.workspaceCreatedAt)
+    !Number.isFinite(target.workspaceCreatedAt) ||
+    typeof target.workspaceDeletedAt !== 'number' ||
+    !Number.isFinite(target.workspaceDeletedAt) ||
+    target.workspaceDeletedAt < target.workspaceCreatedAt
   ) {
     return false
   }
@@ -66,12 +72,20 @@ function belongsToWorkspaceInstance(
     return false
   }
   const modifiedAt = Date.parse(session.modifiedAt)
-  if (!Number.isFinite(modifiedAt) || modifiedAt < target.workspaceCreatedAt) {
+  if (
+    !Number.isFinite(modifiedAt) ||
+    modifiedAt < target.workspaceCreatedAt ||
+    modifiedAt > target.workspaceDeletedAt
+  ) {
     return false
   }
   if (session.createdAt != null) {
     const createdAt = Date.parse(session.createdAt)
-    if (!Number.isFinite(createdAt) || createdAt < target.workspaceCreatedAt) {
+    if (
+      !Number.isFinite(createdAt) ||
+      createdAt < target.workspaceCreatedAt ||
+      createdAt > target.workspaceDeletedAt
+    ) {
       return false
     }
   }
@@ -111,10 +125,14 @@ export async function sweepDeletedWorkspaceAgentTranscriptsBatch(
   }
   const targetsByFolderKey = new Map<string, DeletedWorkspaceTranscriptTarget[]>()
   const scopePaths = new Set<string>()
+  const parentScopePaths = new Set<string>()
   for (const target of targets) {
     if (
       typeof target.workspaceCreatedAt !== 'number' ||
-      !Number.isFinite(target.workspaceCreatedAt)
+      !Number.isFinite(target.workspaceCreatedAt) ||
+      typeof target.workspaceDeletedAt !== 'number' ||
+      !Number.isFinite(target.workspaceDeletedAt) ||
+      target.workspaceDeletedAt < target.workspaceCreatedAt
     ) {
       continue
     }
@@ -134,17 +152,24 @@ export async function sweepDeletedWorkspaceAgentTranscriptsBatch(
       group.push(target)
       targetsByFolderKey.set(key, group)
       scopePaths.add(cwd)
+      parentScopePaths.add(folder.ancestor)
       // Scope both spellings: agents record the physical cwd, worktree IDs hold the configured one.
       const realAncestor = await realpath(folder.ancestor).catch(() => null)
       if (realAncestor && realAncestor !== folder.ancestor) {
         scopePaths.add(join(realAncestor, folder.name))
+        parentScopePaths.add(realAncestor)
       }
     }
   }
   if (targetsByFolderKey.size === 0) {
     return empty
   }
-  const sessions = await listInScope(deps, [...scopePaths])
+  // When a large batch exceeds the per-call scope cap, scope by workspace parents instead of chunking into multiple full-history inventories.
+  const listingScopePaths =
+    scopePaths.size > AI_VAULT_SCOPE_PATHS_MAX_COUNT && parentScopePaths.size < scopePaths.size
+      ? [...parentScopePaths]
+      : [...scopePaths]
+  const sessions = await listInScope(deps, listingScopePaths)
   const matched: { path: string; chat: ChatHistoryTarget }[] = []
   const deferredById = new Map<string, QueuedTranscriptTarget>()
   for (const session of sessions) {
@@ -240,9 +265,11 @@ export function buildDeletedWorkspaceTranscriptTarget(
     return null
   }
   const workspaceCreatedAt = meta?.orcaCreatedAt ?? meta?.createdAt
+  const workspaceDeletedAt = Date.now()
   return {
     worktreeId,
     cwds,
+    workspaceDeletedAt,
     ...(typeof workspaceCreatedAt === 'number' && Number.isFinite(workspaceCreatedAt)
       ? { workspaceCreatedAt }
       : {})
