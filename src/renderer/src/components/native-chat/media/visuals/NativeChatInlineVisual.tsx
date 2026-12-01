@@ -1,7 +1,7 @@
 import { useAppStore } from '@/store/index'
 import { captureLinkOpenIntent } from '@/lib/links/placement/link-open-intent'
 import { beginLinkOpenRequest } from '@/lib/links/link-open-request'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { SquareArrowOutUpRight } from 'lucide-react'
 import { toast } from 'sonner'
 import { ArtifactPublishButton } from '@/components/artifacts/ArtifactPublishButton'
@@ -89,14 +89,7 @@ export function NativeChatInlineVisual({
 }): React.JSX.Element {
   const t = useTranslate()
   const boxRef = useRef<HTMLDivElement | null>(null)
-  const [near, setNear] = useState(
-    () =>
-      peekCachedNativeChatVisual({
-        target: owner.target,
-        sessionId: owner.sessionId,
-        file
-      }) !== null
-  )
+  const [near, setNear] = useState(false)
   const [retired, setRetired] = useState(false)
   // Share's popover is portalled, so hover and focus-within can't keep the toolbar shown.
   const [shareOpen, setShareOpen] = useState(false)
@@ -106,6 +99,33 @@ export function NativeChatInlineVisual({
     { target: owner.target, sessionId: owner.sessionId, file },
     near && isVisible
   )
+
+  // Cached visuals that are already inside the scroll viewport promote before paint; offscreen ones still wait for intersection.
+  useLayoutEffect(() => {
+    const element = boxRef.current
+    if (!element || near || !isVisible) {
+      return
+    }
+    if (
+      peekCachedNativeChatVisual({
+        target: owner.target,
+        sessionId: owner.sessionId,
+        file
+      }) === null
+    ) {
+      return
+    }
+    const rect = element.getBoundingClientRect()
+    if (rect.height <= 0) {
+      return
+    }
+    const scroller =
+      element.closest<HTMLElement>('[data-native-chat-transcript-scroll]') ?? element.parentElement
+    const viewport = scroller?.getBoundingClientRect()
+    if (viewport && rect.bottom >= viewport.top - 240 && rect.top <= viewport.bottom + 240) {
+      setNear(true)
+    }
+  }, [file, isVisible, near, owner.sessionId, owner.target])
 
   useEffect(() => {
     const element = boxRef.current

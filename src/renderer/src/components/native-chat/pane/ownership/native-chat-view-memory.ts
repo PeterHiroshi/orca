@@ -29,7 +29,7 @@ export const KEPT_TRANSCRIPTS_PER_TAB = 16
 export const KEPT_PROMPT_VIEWS = 8
 
 const records = new Map<string, Map<string, unknown>>()
-const listeners = new Map<string, Set<() => void>>()
+const listeners = new Map<string, Map<string, Set<() => void>>>()
 const onRelease = new Map<string, Set<() => void>>()
 
 /** A closed tab's view state ends with it, after work a released view left open is wound up. */
@@ -39,7 +39,7 @@ export function releaseNativeChatViewTabs(tabIds: Iterable<string>): void {
     onRelease.delete(tabId)
     pending?.forEach((release) => release())
     records.delete(tabId)
-    listeners.get(tabId)?.forEach((listener) => listener())
+    listeners.get(tabId)?.forEach((set) => set.forEach((listener) => listener()))
   }
 }
 
@@ -138,6 +138,7 @@ export function writeNativeChatViewMemory(
   if (life !== undefined && (life === null || record !== life)) {
     return
   }
+  let droppedKeys: string[] = []
   if (value === undefined) {
     if (!record?.delete(key)) {
       return
@@ -148,7 +149,7 @@ export function writeNativeChatViewMemory(
     record.delete(key)
     record.set(key, value)
     if (keepNewest !== undefined) {
-      dropOldestBeyond(record, key, keepNewest)
+      droppedKeys = dropOldestBeyond(record, key, keepNewest)
     }
   } else if (isNativeChatViewTabLive(tab)) {
     // Only a tab's first record checks the tab store; a record exists only until its tab's release.
@@ -156,17 +157,26 @@ export function writeNativeChatViewMemory(
   } else {
     return
   }
-  listeners.get(tab.tabId)?.forEach((listener) => listener())
+  const byKey = listeners.get(tab.tabId)
+  if (!byKey) {
+    return
+  }
+  byKey.get(key)?.forEach((listener) => listener())
+  for (const dropped of droppedKeys) {
+    byKey.get(dropped)?.forEach((listener) => listener())
+  }
 }
 
-function dropOldestBeyond(record: Map<string, unknown>, key: string, keep: number): void {
+function dropOldestBeyond(record: Map<string, unknown>, key: string, keep: number): string[] {
   const prefix = key.slice(0, key.indexOf(':') + 1)
   const group = [...record]
     .filter(([entry, value]) => entry.startsWith(prefix) && !isInFlight(value))
     .map(([entry]) => entry)
-  for (const stale of group.slice(0, Math.max(0, group.length - keep))) {
+  const staleKeys = group.slice(0, Math.max(0, group.length - keep))
+  for (const stale of staleKeys) {
     record.delete(stale)
   }
+  return staleKeys
 }
 
 function isInFlight(value: unknown): boolean {
@@ -175,18 +185,27 @@ function isInFlight(value: unknown): boolean {
   )
 }
 
-function subscribeToTab(tabId: string, listener: () => void): () => void {
-  let set = listeners.get(tabId)
+function subscribeToTabKey(tabId: string, key: string, listener: () => void): () => void {
+  let byKey = listeners.get(tabId)
+  if (!byKey) {
+    byKey = new Map()
+    listeners.set(tabId, byKey)
+  }
+  let set = byKey.get(key)
   if (!set) {
     set = new Set()
-    listeners.set(tabId, set)
+    byKey.set(key, set)
   }
-  const own = set
-  own.add(listener)
+  const ownByKey = byKey
+  const ownSet = set
+  ownSet.add(listener)
   return () => {
-    own.delete(listener)
-    if (own.size === 0 && listeners.get(tabId) === own) {
-      listeners.delete(tabId)
+    ownSet.delete(listener)
+    if (ownSet.size === 0 && ownByKey.get(key) === ownSet) {
+      ownByKey.delete(key)
+      if (ownByKey.size === 0 && listeners.get(tabId) === ownByKey) {
+        listeners.delete(tabId)
+      }
     }
   }
 }
@@ -213,8 +232,9 @@ export function useNativeChatViewState<T>(
   // This lifetime of the tab: a request settling after the tab closed and its id opened again writes nothing.
   const life = useMemo(() => (tab ? lifeOf(tab) : null), [tab])
   const subscribe = useCallback(
-    (listener: () => void) => (tab ? subscribeToTab(tab.tabId, listener) : NO_SUBSCRIPTION()),
-    [tab]
+    (listener: () => void) =>
+      tab && key !== undefined ? subscribeToTabKey(tab.tabId, key, listener) : NO_SUBSCRIPTION(),
+    [tab, key]
   )
   const kept = useSyncExternalStore(subscribe, () =>
     tab && key !== undefined ? (readNativeChatViewMemory<T>(tab, key) ?? initial) : initial

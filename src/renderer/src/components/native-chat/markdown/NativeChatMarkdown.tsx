@@ -198,6 +198,28 @@ function createNativeChatImageExtension(
   }
 }
 
+export function resolveNativeChatMarkdownCacheScopeKey(input: {
+  content: string
+  contentGrowing: boolean
+  extraFlowSyntaxMarkers?: readonly string[]
+  variant: NativeChatMarkdownProps['variant']
+  worktreeId?: string
+  linkifyFilePaths: boolean
+  fileLinkExists?: Parameters<typeof stableMarkdownOptionId>[0]
+  everyone: boolean
+  slackMentions: boolean
+  mentionNames: readonly string[] | null
+  slackPeople: SlackPeople | null
+}): string | null {
+  if (input.contentGrowing || input.fileLinkExists !== undefined) {
+    return null
+  }
+  if (input.extraFlowSyntaxMarkers?.some((marker) => input.content.includes(marker))) {
+    return null
+  }
+  return `${input.variant ?? 'compact'}:${input.worktreeId ?? ''}:${input.linkifyFilePaths ? 1 : 0}:${input.everyone ? 1 : 0}:${input.slackMentions ? 1 : 0}:${input.mentionNames ? [...input.mentionNames].join(',') : ''}:${stableMarkdownOptionId(input.slackPeople ?? undefined)}`
+}
+
 export function NativeChatMarkdown({
   className,
   linkifyFilePaths = false,
@@ -245,12 +267,19 @@ export function NativeChatMarkdown({
     [rowKey, contentGrowing]
   )
   const viewTab = useContext(NativeChatViewTabContext)
-  const hasVisualDirective =
-    visualExtension?.extraFlowSyntaxMarkers?.some((marker) => content.includes(marker)) ?? false
-  const cacheScopeKey =
-    !contentGrowing && !hasVisualDirective
-      ? `${variant ?? 'compact'}:${viewTab?.worktreeId ?? ''}:${linkifyFilePaths ? 1 : 0}:${everyone ? 1 : 0}:${slackMentions ? 1 : 0}:${mentionNames ? [...mentionNames].join(',') : ''}:${stableMarkdownOptionId(slackPeople ?? undefined)}`
-      : undefined
+  const cacheScopeKey = resolveNativeChatMarkdownCacheScopeKey({
+    content,
+    contentGrowing,
+    extraFlowSyntaxMarkers: visualExtension?.extraFlowSyntaxMarkers,
+    variant,
+    worktreeId: viewTab?.worktreeId,
+    linkifyFilePaths,
+    fileLinkExists,
+    everyone,
+    slackMentions,
+    mentionNames,
+    slackPeople
+  })
   return (
     <NativeChatMarkdownCodeBlockContext.Provider value={codeBlockContext}>
       <CommentMarkdownCarouselImageContext.Provider

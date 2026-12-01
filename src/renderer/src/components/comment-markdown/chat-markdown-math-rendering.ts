@@ -16,9 +16,10 @@ export function isChatMathTypesetterLoaded(): boolean {
 export function useChatMathRendering(enabled: boolean): () => ReturnType<typeof rehypeChatMath> {
   const parsed = { complete: false }
   const [typeset, setTypeset] = useState(() => loaded)
+  const activeTypeset = typeset ?? loaded
   // Only a committed parse may request the shared optional typesetter.
   useEffect(() => {
-    if (!enabled || !parsed.complete || typeset) {
+    if (!enabled || !parsed.complete || activeTypeset) {
       return
     }
     let active = true
@@ -40,7 +41,7 @@ export function useChatMathRendering(enabled: boolean): () => ReturnType<typeof 
       active = false
     }
   })
-  return () => rehypeChatMath(typeset, parsed)
+  return () => rehypeChatMath(activeTypeset, parsed)
 }
 
 // KaTeX breaks inline lines only between top-level `.katex-base` parts; a single part needs its own scroller.

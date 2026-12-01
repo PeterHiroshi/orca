@@ -9,6 +9,40 @@ import { isRootAgentJournalItem } from '../journal/agent-session-journal-produce
 export const MAX_RETAINED_OWN_ITEMS = 1024
 // Bounds the memory and the rows every live delta re-derives the transcript over.
 export const MAX_RETAINED_ITEMS = 4 * MAX_RETAINED_OWN_ITEMS
+// Cap logical retained payload per released warm read owner so 16 cached chats stay within ~32 MiB.
+export const MAX_RELEASED_OWNER_RETAINED_BYTES = 2 * 1024 * 1024
+
+function estimateValueBytes(value: unknown, depth: number): number {
+  if (typeof value === 'string') {
+    return value.length
+  }
+  if (depth <= 0 || value === null || typeof value !== 'object') {
+    return 0
+  }
+  let total = 0
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      total += estimateValueBytes(entry, depth - 1)
+    }
+    return total
+  }
+  for (const entry of Object.values(value)) {
+    total += estimateValueBytes(entry, depth - 1)
+  }
+  return total
+}
+
+export function estimateJournalRenderItemBytes(item: AgentJournalRenderItem): number {
+  return 256 + item.itemId.length + estimateValueBytes(item.body, 5)
+}
+
+export function estimateJournalRenderItemsBytes(items: readonly AgentJournalRenderItem[]): number {
+  let total = 0
+  for (const item of items) {
+    total += estimateJournalRenderItemBytes(item)
+  }
+  return total
+}
 
 export function ownItemCount(items: readonly AgentJournalRenderItem[]): number {
   return items.reduce((count, item) => (isRootAgentJournalItem(item) ? count + 1 : count), 0)
@@ -22,24 +56,34 @@ export function trimRetainedItems(
   items: AgentJournalRenderItem[],
   ownLimit: number,
   cap: number,
-  slack = 0
+  slack = 0,
+  maxBytes?: number
 ): AgentJournalRenderItem[] {
-  if (slack > 0 && retainedStart(items, ownLimit + slack, cap + 4 * slack) === 0) {
+  if (slack > 0 && retainedStart(items, ownLimit + slack, cap + 4 * slack, maxBytes) === 0) {
     return items
   }
-  const start = retainedStart(items, ownLimit, cap)
+  const start = retainedStart(items, ownLimit, cap, maxBytes)
   return start === 0 ? items : items.slice(start)
 }
 
 function retainedStart(
   items: readonly AgentJournalRenderItem[],
   ownLimit: number,
-  cap: number
+  cap: number,
+  maxBytes?: number
 ): number {
   const start = Math.max(0, items.length - cap)
   let own = 0
+  let bytes = 0
   for (let index = items.length - 1; index >= start; index -= 1) {
-    if (!isRootAgentJournalItem(items[index])) {
+    const item = items[index]!
+    if (maxBytes !== undefined) {
+      bytes += estimateJournalRenderItemBytes(item)
+      if (bytes > maxBytes && index < items.length - 1) {
+        return wholeSequenceStart(items, index + 1)
+      }
+    }
+    if (!isRootAgentJournalItem(item)) {
       continue
     }
     own += 1

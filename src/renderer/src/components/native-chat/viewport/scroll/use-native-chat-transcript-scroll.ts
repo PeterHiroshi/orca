@@ -40,7 +40,12 @@ export function useNativeChatTranscriptScroll({
   const [showJumpState, setShowJumpState] = useState({ key: transcriptKey, shown: false })
   const showJump = showJumpState.key === transcriptKey ? showJumpState.shown : false
   const setShowJump = useCallback(
-    (shown: boolean) => setShowJumpState({ key: transcriptKey, shown }),
+    (shown: boolean) =>
+      setShowJumpState((previous) =>
+        previous.key === transcriptKey && previous.shown === shown
+          ? previous
+          : { key: transcriptKey, shown }
+      ),
     [transcriptKey]
   )
   const followingRef = useRef(true)

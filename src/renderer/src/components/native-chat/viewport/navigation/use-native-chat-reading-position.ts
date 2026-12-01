@@ -122,27 +122,53 @@ export function useNativeChatReadingPosition({
     if (!isVisible || !ready || !tab || !container) {
       return
     }
-    let frame = 0
-    const capture = (): void => {
-      frame = 0
-      const position = !latest.current.readerAtEnd()
-        ? readingPositionOf(
-            container,
-            latest.current.messageIdAt,
-            latest.current.waitingMessageIdAt
-          )
-        : null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let trailingPending = false
+    const captureDetached = (): void => {
+      if (latest.current.readerAtEnd()) {
+        if (cachedDetachedRef.current?.position !== null) {
+          cachedDetachedRef.current = { tabId: tab.tabId, key, position: null }
+        }
+        return
+      }
+      const position = readingPositionOf(
+        container,
+        latest.current.messageIdAt,
+        latest.current.waitingMessageIdAt
+      )
       cachedDetachedRef.current = { tabId: tab.tabId, key, position }
     }
+    const scheduleCooldown = (): void => {
+      timer = setTimeout(() => {
+        timer = null
+        if (trailingPending) {
+          trailingPending = false
+          captureDetached()
+          scheduleCooldown()
+        }
+      }, 150)
+    }
     const onScroll = (): void => {
-      if (frame === 0) {
-        frame = requestAnimationFrame(capture)
+      if (latest.current.readerAtEnd()) {
+        if (cachedDetachedRef.current?.position !== null) {
+          cachedDetachedRef.current = { tabId: tab.tabId, key, position: null }
+        }
+        trailingPending = false
+        return
       }
+      if (timer !== null) {
+        trailingPending = true
+        return
+      }
+      captureDetached()
+      scheduleCooldown()
     }
     container.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       container.removeEventListener('scroll', onScroll)
-      cancelAnimationFrame(frame)
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
     }
   }, [isVisible, ready, tab, key, scrollRef])
   // Leaving reads the rows while they are still laid out, before a hide takes them off the page.

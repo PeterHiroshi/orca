@@ -69,16 +69,27 @@ export function assignNativeChatSurfaceSlots(
   const claimedPrevIndexes = new Set<number>()
   const usedSlotIds = new Set<string>()
 
+  // Index previous slots once so assignment stays O(P) even with many split groups.
+  const prevHandoffByTabId = new Map<string, number>()
+  const prevNormalByGroupId = new Map<string, number>()
+  const prevOwnerByTabId = new Map<string, ExecutionHostId>()
+  for (let index = 0; index < previous.slots.length; index += 1) {
+    const slot = previous.slots[index]!
+    prevOwnerByTabId.set(slot.entry.tab.id, slot.entry.owner)
+    if (slot.handoffId !== null) {
+      if (!prevHandoffByTabId.has(slot.entry.tab.id)) {
+        prevHandoffByTabId.set(slot.entry.tab.id, index)
+      }
+    } else if (!prevNormalByGroupId.has(slot.entry.groupId)) {
+      prevNormalByGroupId.set(slot.entry.groupId, index)
+    }
+  }
+
   // 1. Preserve or create handoff-keyed slots while the slot stays on the handed-off tab.
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!
-    const prevHandoffIndex = previous.slots.findIndex(
-      (slot, index) =>
-        !claimedPrevIndexes.has(index) &&
-        slot.handoffId !== null &&
-        slot.entry.tab.id === entry.tab.id
-    )
-    if (prevHandoffIndex !== -1) {
+    const prevHandoffIndex = prevHandoffByTabId.get(entry.tab.id)
+    if (prevHandoffIndex !== undefined && !claimedPrevIndexes.has(prevHandoffIndex)) {
       const prev = previous.slots[prevHandoffIndex]!
       if (prev.entry.owner === entry.owner) {
         claimedPrevIndexes.add(prevHandoffIndex)
@@ -102,13 +113,8 @@ export function assignNativeChatSurfaceSlots(
       continue
     }
     const entry = entries[i]!
-    const prevIndex = previous.slots.findIndex(
-      (slot, index) =>
-        !claimedPrevIndexes.has(index) &&
-        slot.handoffId === null &&
-        slot.entry.groupId === entry.groupId
-    )
-    if (prevIndex === -1) {
+    const prevIndex = prevNormalByGroupId.get(entry.groupId)
+    if (prevIndex === undefined || claimedPrevIndexes.has(prevIndex)) {
       continue
     }
     const prev = previous.slots[prevIndex]!
@@ -123,9 +129,9 @@ export function assignNativeChatSurfaceSlots(
     }
   }
 
-  // 3. Reuse unclaimed non-handoff slots for cross-workspace switches (including bot-to-bot).
+  // 3. Reuse unclaimed non-handoff slots in O(1) per entry for cross-workspace switches.
   const freePrevSlots: NativeChatSurfaceSlotAssignment[] = []
-  for (let index = 0; index < previous.slots.length; index += 1) {
+  for (let index = previous.slots.length - 1; index >= 0; index -= 1) {
     if (!claimedPrevIndexes.has(index) && previous.slots[index]!.handoffId === null) {
       freePrevSlots.push(previous.slots[index]!)
     }
@@ -137,18 +143,24 @@ export function assignNativeChatSurfaceSlots(
     }
     const entry = entries[i]!
     // Avoid reusing a slot whose previous occupant was the exact same tab on a different host.
-    const freeIndex = freePrevSlots.findIndex(
-      (slot) => !(slot.entry.tab.id === entry.tab.id && slot.entry.owner !== entry.owner)
-    )
-    if (freeIndex !== -1) {
-      const reused = freePrevSlots.splice(freeIndex, 1)[0]!
+    let reused: NativeChatSurfaceSlotAssignment | undefined
+    if (freePrevSlots.length > 0) {
+      const top = freePrevSlots[freePrevSlots.length - 1]!
+      if (!(top.entry.tab.id === entry.tab.id && top.entry.owner !== entry.owner)) {
+        reused = freePrevSlots.pop()
+      } else if (freePrevSlots.length > 1) {
+        reused = freePrevSlots[freePrevSlots.length - 2]!
+        freePrevSlots[freePrevSlots.length - 2] = top
+        freePrevSlots.pop()
+      }
+    }
+    if (reused) {
       usedSlotIds.add(reused.slotId)
       assigned[i] = { slotId: reused.slotId, entry, handoffId: null }
       continue
     }
-    const hadSameTabHostChange = previous.slots.some(
-      (slot) => slot.entry.tab.id === entry.tab.id && slot.entry.owner !== entry.owner
-    )
+    const prevOwner = prevOwnerByTabId.get(entry.tab.id)
+    const hadSameTabHostChange = prevOwner !== undefined && prevOwner !== entry.owner
     const slotId = hadSameTabHostChange ? `host-${nextHostNonce++}` : allocateSlotId(usedSlotIds)
     usedSlotIds.add(slotId)
     assigned[i] = { slotId, entry, handoffId: null }

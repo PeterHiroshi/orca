@@ -114,7 +114,10 @@ export function useNativeChatTranscriptWindow({
   }>({ key: transcriptKey, px: 0 })
   const jumpDrawnAbovePx = jumpDrawnAboveState.key === transcriptKey ? jumpDrawnAboveState.px : 0
   const setJumpDrawnAbovePx = useCallback(
-    (px: number) => setJumpDrawnAboveState({ key: transcriptKey, px }),
+    (px: number) =>
+      setJumpDrawnAboveState((previous) =>
+        previous.key === transcriptKey && previous.px === px ? previous : { key: transcriptKey, px }
+      ),
     [transcriptKey]
   )
   const { kept, keepRows, initialMeasurementsCache } = useNativeChatKeptRowSizesState(

@@ -18,6 +18,9 @@ export function useNativeChatSessionSwapState(
     sessionId: string
     request: NativeChatOptionPickerRequest | null
   }>({ sessionId, request: null })
+  if (optionPickerState.sessionId !== sessionId && optionPickerState.request !== null) {
+    setOptionPickerState({ sessionId, request: null })
+  }
   const optionPickerRequest =
     optionPickerState.sessionId === sessionId ? optionPickerState.request : null
   const setOptionPickerRequest = useCallback<

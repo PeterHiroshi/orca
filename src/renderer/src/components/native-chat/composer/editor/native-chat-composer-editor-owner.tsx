@@ -91,6 +91,16 @@ class ComposerEditors {
             )
           } else {
             existing.editor.commands.setContent(options.content ?? '', { emitUpdate: false })
+            // Reset undo history so Undo in the incoming chat cannot restore the outgoing chat's text.
+            if (!existing.editor.isDestroyed) {
+              existing.editor.view.updateState(
+                EditorState.create({
+                  schema: existing.editor.schema,
+                  doc: existing.editor.state.doc,
+                  plugins: existing.editor.state.plugins
+                })
+              )
+            }
           }
         } finally {
           existing.swapping = false

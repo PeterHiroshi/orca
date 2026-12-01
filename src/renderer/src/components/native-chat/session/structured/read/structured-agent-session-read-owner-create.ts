@@ -8,6 +8,10 @@ import { createStructuredAgentSessionReadActivity } from './structured-agent-ses
 import { createStructuredAgentSessionOlderPageLoader } from './structured-agent-session-older-page-loader'
 import { createStructuredAgentSessionReadSnapshotStore } from './structured-agent-session-read-snapshot-store'
 import { NATIVE_CHAT_INITIAL_LIMIT } from '../../../viewport/history/native-chat-pagination'
+import {
+  estimateJournalRenderItemsBytes,
+  MAX_RELEASED_OWNER_RETAINED_BYTES
+} from '../../../../../../../shared/agent-session/view/structured-agent-session-item-retention'
 import type {
   StructuredAgentSessionReadOwner,
   StructuredAgentSessionReadEffects
@@ -104,10 +108,16 @@ export function createReadOwner(
     !activity.retained()
   const deleteIfUnused = (): void => {
     if (isUnused()) {
-      const keepWarm = !disposed && shownAsTranscript && getSnapshot().state.epoch !== null
+      let keepWarm = !disposed && shownAsTranscript && getSnapshot().state.epoch !== null
       if (keepWarm) {
-        // Kept without a reader: only the initial window, so each kept chat stays small.
-        trimUnusedHistory(NATIVE_CHAT_INITIAL_LIMIT)
+        // Kept without a reader: bound both row count and retained payload so cached chats stay small.
+        trimUnusedHistory(NATIVE_CHAT_INITIAL_LIMIT, MAX_RELEASED_OWNER_RETAINED_BYTES)
+        if (
+          estimateJournalRenderItemsBytes(getSnapshot().state.items) >
+          MAX_RELEASED_OWNER_RETAINED_BYTES
+        ) {
+          keepWarm = false
+        }
       }
       forgetStructuredReadOwner(key, owner, keepWarm)
     }
@@ -201,8 +211,14 @@ export function createReadOwner(
           return
         }
         if (isUnused()) {
-          // The view went before its last history reader: trim this kept chat to its first page now.
-          trimUnusedHistory(NATIVE_CHAT_INITIAL_LIMIT)
+          // The view went before its last history reader: apply the same warm trim and byte-budget check now.
+          trimUnusedHistory(NATIVE_CHAT_INITIAL_LIMIT, MAX_RELEASED_OWNER_RETAINED_BYTES)
+          if (
+            estimateJournalRenderItemsBytes(getSnapshot().state.items) >
+            MAX_RELEASED_OWNER_RETAINED_BYTES
+          ) {
+            forgetStructuredReadOwner(key, owner, false)
+          }
         } else if (!getSnapshot().initialHistoryAutoLoad) {
           trimUnusedHistory()
         }

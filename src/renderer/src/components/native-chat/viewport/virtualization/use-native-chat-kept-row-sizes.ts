@@ -153,10 +153,11 @@ export function useNativeChatKeptRowSizesEffects({
     }
   }, [kept, scrollRef, transcriptKey, virtualizer])
 
-  // Keep the latest committed visible range so slot swaps save only visible rows, not full measured history.
+  // Keep the latest committed visible range and width so slot swaps save only visible rows at their measured width.
   useLayoutEffect(() => {
     lastCommittedVirtualItems.set(virtualizer, virtualItems)
-  }, [virtualItems, virtualizer])
+    lastCommittedWidth.set(virtualizer, scrollRef.current?.clientWidth)
+  }, [scrollRef, virtualItems, virtualizer])
 
   // Any seeded row that leaves the range before receiving a ResizeObserver measurement loses its kept size.
   useLayoutEffect(() => {

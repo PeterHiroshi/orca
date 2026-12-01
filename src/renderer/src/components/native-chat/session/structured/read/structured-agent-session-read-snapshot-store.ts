@@ -67,11 +67,15 @@ export function createStructuredAgentSessionReadSnapshotStore({
       olderHistoryGeneration: snapshot.olderHistoryGeneration + 1
     })
   }
-  const trimUnusedHistory = (ownLimit?: number): void => {
+  const trimUnusedHistory = (ownLimit?: number, maxBytes?: number): void => {
     if (!canTrim()) {
       return
     }
-    const state = reduceStructuredAgentSession(snapshot.state, { type: 'trim-history', ownLimit })
+    const state = reduceStructuredAgentSession(snapshot.state, {
+      type: 'trim-history',
+      ownLimit,
+      maxBytes
+    })
     if (state === snapshot.state && !snapshot.loadingOlder) {
       return
     }

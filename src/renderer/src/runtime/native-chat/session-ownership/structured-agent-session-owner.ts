@@ -97,6 +97,63 @@ export function structuredAgentSessionCatalogOwnerInputs(
   ]
 }
 
+/** Narrow projection of the legacy owner inputs so caches never retain full store snapshots. */
+export type StructuredAgentSessionOwnerInputsSnapshot = {
+  repos: WorktreeRuntimeOwnerState['repos']
+  worktreeCatalog: ReturnType<typeof selectWorktreesByRepo>
+  detectedCatalog: ReturnType<typeof selectDetectedWorktreesByRepo>
+  folderCatalog: ReturnType<typeof selectFolderWorkspaces>
+  projectGroups: WorktreeRuntimeOwnerState['projectGroups']
+  runtimeEnvironments: WorktreeRuntimeOwnerState['runtimeEnvironments']
+  runtimeEnvironmentCatalogHydrated: WorktreeRuntimeOwnerState['runtimeEnvironmentCatalogHydrated']
+  settings: WorktreeRuntimeOwnerState['settings']
+  restoredRuntimeHostIdByWorkspaceSessionKey: WorktreeRuntimeOwnerState['restoredRuntimeHostIdByWorkspaceSessionKey']
+  removedRuntimeEnvironmentIds: WorktreeRuntimeOwnerState['removedRuntimeEnvironmentIds']
+  activeWorktreeId: WorktreeRuntimeOwnerState['activeWorktreeId']
+  activeWorkspaceExecutionHostId: WorktreeRuntimeOwnerState['activeWorkspaceExecutionHostId']
+}
+
+export function snapshotStructuredAgentSessionOwnerInputs(
+  state: WorktreeRuntimeOwnerState
+): StructuredAgentSessionOwnerInputsSnapshot {
+  return {
+    repos: state.repos,
+    worktreeCatalog: selectWorktreesByRepo(state),
+    detectedCatalog: selectDetectedWorktreesByRepo(state),
+    folderCatalog: selectFolderWorkspaces(state),
+    projectGroups: state.projectGroups,
+    runtimeEnvironments: state.runtimeEnvironments,
+    runtimeEnvironmentCatalogHydrated: state.runtimeEnvironmentCatalogHydrated,
+    settings: state.settings,
+    restoredRuntimeHostIdByWorkspaceSessionKey: state.restoredRuntimeHostIdByWorkspaceSessionKey,
+    removedRuntimeEnvironmentIds: state.removedRuntimeEnvironmentIds,
+    activeWorktreeId: state.activeWorktreeId,
+    activeWorkspaceExecutionHostId: state.activeWorkspaceExecutionHostId
+  }
+}
+
+/** Zero-allocation equality check against a narrowed owner-inputs snapshot. */
+export function matchesStructuredAgentSessionOwnerInputs(
+  snapshot: StructuredAgentSessionOwnerInputsSnapshot,
+  state: WorktreeRuntimeOwnerState
+): boolean {
+  return (
+    snapshot.repos === state.repos &&
+    snapshot.worktreeCatalog === selectWorktreesByRepo(state) &&
+    snapshot.detectedCatalog === selectDetectedWorktreesByRepo(state) &&
+    snapshot.folderCatalog === selectFolderWorkspaces(state) &&
+    snapshot.projectGroups === state.projectGroups &&
+    snapshot.runtimeEnvironments === state.runtimeEnvironments &&
+    snapshot.runtimeEnvironmentCatalogHydrated === state.runtimeEnvironmentCatalogHydrated &&
+    snapshot.settings === state.settings &&
+    snapshot.restoredRuntimeHostIdByWorkspaceSessionKey ===
+      state.restoredRuntimeHostIdByWorkspaceSessionKey &&
+    snapshot.removedRuntimeEnvironmentIds === state.removedRuntimeEnvironmentIds &&
+    snapshot.activeWorktreeId === state.activeWorktreeId &&
+    snapshot.activeWorkspaceExecutionHostId === state.activeWorkspaceExecutionHostId
+  )
+}
+
 /** Zero-allocation equality check matching `structuredAgentSessionOwnerInputs`. */
 export function sameStructuredAgentSessionOwnerInputs(
   left: WorktreeRuntimeOwnerState,

@@ -23,6 +23,9 @@ export function useNativeChatComposerNotice(
     scopeKey: string | undefined
     content: NativeChatComposerNoticeContent | null
   }>({ scopeKey, content: null })
+  if (noticeState.scopeKey !== scopeKey && noticeState.content !== null) {
+    setNoticeState({ scopeKey, content: null })
+  }
   const notice = noticeState.scopeKey === scopeKey ? noticeState.content : null
   const setNotice = useCallback(
     (text: string | null, errorText?: string) =>
@@ -64,6 +67,9 @@ export function useNativeChatComposerError(
     sessionKey: string | undefined
     line: ComposerErrorLine | null
   }>({ sessionKey, line: null })
+  if (lineState.sessionKey !== sessionKey && lineState.line !== null) {
+    setLineState({ sessionKey, line: null })
+  }
   const line = lineState.sessionKey === sessionKey ? lineState.line : null
   const reportComposerError = useCallback<NativeChatStructuredComposerTransport['onError']>(
     (text, detail) =>

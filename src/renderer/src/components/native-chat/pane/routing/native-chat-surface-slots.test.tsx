@@ -9,6 +9,14 @@ import {
   useNativeChatPaneLifetimeEffect,
   useNativeChatPaneMountedRef
 } from '../ownership/native-chat-pane-lifetime'
+import { useNativeChatSessionSwapState } from '../ownership/use-native-chat-session-swap-state'
+import {
+  NativeChatComposerEditorOwner,
+  useNativeChatComposerEditor
+} from '../../composer/editor/native-chat-composer-editor-owner'
+import { useNativeChatTranscriptScroll } from '../../viewport/scroll/use-native-chat-transcript-scroll'
+import StarterKit from '@tiptap/starter-kit'
+import type { Editor } from '@tiptap/core'
 import {
   NativeChatViewTabContext,
   releaseNativeChatViewTabs,
@@ -321,6 +329,167 @@ describe('surviving chat surface isolation across swaps', () => {
     expect(events).toEqual(['setup:session-a', 'dispose:session-a', 'setup:session-b'])
     expect(refs.mounted?.current).toBe(true)
     expect(refs.presentation?.current).toBe('session-b')
+    view.unmount()
+  })
+
+  it('clears transient notice, error, and option picker state across A -> B -> A round trips', () => {
+    const latest: {
+      noticesCount: number
+      errorText: string | null
+      picker: unknown
+      setNotice: ((text: string | null) => void) | null
+      reportError: ((text: string | null) => void) | null
+      setPicker: ((req: { kind: 'model' } | null) => void) | null
+    } = {
+      noticesCount: 0,
+      errorText: null,
+      picker: null,
+      setNotice: null,
+      reportError: null,
+      setPicker: null
+    }
+
+    function TransientHarness({ sessionId }: { sessionId: string }) {
+      const { notices, setNotice } = useNativeChatComposerNotice(undefined, null, sessionId)
+      const { composerError, reportComposerError } = useNativeChatComposerError(
+        { working: false, prompt: false, background: false, sending: false, retry: false },
+        sessionId
+      )
+      const { optionPickerRequest, setOptionPickerRequest } = useNativeChatSessionSwapState(
+        sessionId,
+        null,
+        0
+      )
+      latest.noticesCount = notices.length
+      latest.errorText = composerError?.text ?? null
+      latest.picker = optionPickerRequest
+      latest.setNotice = setNotice
+      latest.reportError = reportComposerError
+      latest.setPicker = (req) =>
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal option picker request for swap test.
+        setOptionPickerRequest(req as Parameters<typeof setOptionPickerRequest>[0])
+      return null
+    }
+
+    const view = render(<TransientHarness sessionId="a" />)
+    act(() => {
+      latest.setNotice?.('attachment notice')
+      latest.reportError?.('send error')
+      latest.setPicker?.({ kind: 'model' })
+    })
+    expect(latest.noticesCount).toBe(1)
+    expect(latest.errorText).toBe('send error')
+    expect(latest.picker).toEqual({ kind: 'model' })
+
+    view.rerender(<TransientHarness sessionId="b" />)
+    expect(latest.noticesCount).toBe(0)
+    expect(latest.errorText).toBeNull()
+    expect(latest.picker).toBeNull()
+
+    // Returning to A must not resurrect stale transient notices, errors, or unconsumed pickers.
+    view.rerender(<TransientHarness sessionId="a" />)
+    expect(latest.noticesCount).toBe(0)
+    expect(latest.errorText).toBeNull()
+    expect(latest.picker).toBeNull()
+    view.unmount()
+  })
+
+  it('resets editor undo history on fallback string scope swap so Undo cannot restore the outgoing chat', () => {
+    const captured: { editor: Editor | null } = { editor: null }
+    function EditorHarness({ scope, content }: { scope: string; content: string }) {
+      const { editor } = useNativeChatComposerEditor(scope, {
+        extensions: [StarterKit],
+        content
+      })
+      captured.editor = editor
+      return null
+    }
+
+    const view = render(
+      <NativeChatComposerEditorOwner>
+        <EditorHarness scope="chat-a" content="<p>secret draft A</p>" />
+      </NativeChatComposerEditorOwner>
+    )
+    expect(captured.editor?.getText()).toBe('secret draft A')
+
+    view.rerender(
+      <NativeChatComposerEditorOwner>
+        <EditorHarness scope="chat-b" content="<p>fresh draft B</p>" />
+      </NativeChatComposerEditorOwner>
+    )
+    expect(captured.editor?.getText()).toBe('fresh draft B')
+    act(() => {
+      captured.editor?.commands.undo()
+    })
+    expect(captured.editor?.getText()).toBe('fresh draft B')
+    view.unmount()
+  })
+
+  it('causes zero re-renders on repeated identical scroll updates when showJump is unchanged', () => {
+    let renders = 0
+    const scroller = document.createElement('div')
+    Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true })
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(scroller, 'scrollTop', {
+      value: 1600,
+      writable: true,
+      configurable: true
+    })
+    const content = document.createElement('div')
+    const scrollHolder: {
+      onScroll: ((event: React.UIEvent<HTMLDivElement>) => void) | null
+      readerLeavesEnd: (() => void) | null
+      showJump: boolean
+    } = { onScroll: null, readerLeavesEnd: null, showJump: false }
+
+    function ScrollHarness() {
+      renders += 1
+      const scrollRef = useRef<HTMLDivElement | null>(scroller)
+      const contentRef = useRef<HTMLDivElement | null>(content)
+      const scroll = useNativeChatTranscriptScroll({
+        scrollRef,
+        contentRef,
+        itemCount: 20,
+        isWorking: false,
+        showsTailRow: false,
+        isVisible: true,
+        alignToViewportTop: () => false,
+        isAlignPending: () => false,
+        scrollToEnd: () => {},
+        restoreScrollOffset: () => {},
+        consumeProgrammaticScroll: () => false,
+        reconcileReaderScroll: () => {},
+        transcriptKey: 'chat-a'
+      })
+      scrollHolder.onScroll = scroll.onScroll
+      scrollHolder.readerLeavesEnd = scroll.readerLeavesEnd
+      scrollHolder.showJump = scroll.showJump
+      return null
+    }
+
+    const view = render(<ScrollHarness />)
+    const baselineRenders = renders
+    expect(scrollHolder.showJump).toBe(false)
+
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal UIEvent for scroll handler test.
+    const fakeEvent = {
+      nativeEvent: new Event('scroll')
+    } as unknown as React.UIEvent<HTMLDivElement>
+    act(() => {
+      for (let i = 0; i < 600; i += 1) {
+        scrollHolder.onScroll?.(fakeEvent)
+      }
+    })
+    expect(renders).toBe(baselineRenders)
+    expect(scrollHolder.showJump).toBe(false)
+
+    // Control: detaching from the end far above the bottom transitions showJump to true in 1 render.
+    scroller.scrollTop = 200
+    act(() => {
+      scrollHolder.readerLeavesEnd?.()
+    })
+    expect(scrollHolder.showJump).toBe(true)
+    expect(renders).toBeGreaterThan(baselineRenders)
     view.unmount()
   })
 })

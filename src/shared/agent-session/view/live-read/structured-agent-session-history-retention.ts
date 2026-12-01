@@ -11,12 +11,16 @@ import { agentSessionHasOlderTranscript } from '../../conversation-context/agent
 export function trimStructuredAgentSessionHistory(
   state: StructuredAgentSessionState,
   /** Fewer own rows to keep than the retention cap, for a transcript no reader shows. */
-  ownLimit = MAX_RETAINED_OWN_ITEMS
+  ownLimit = MAX_RETAINED_OWN_ITEMS,
+  /** Optional logical byte ceiling for released warm owners. */
+  maxBytes?: number
 ): StructuredAgentSessionState {
   const items = trimRetainedItems(
     state.items,
     Math.min(ownLimit, MAX_RETAINED_OWN_ITEMS),
-    Math.min(4 * ownLimit, MAX_RETAINED_ITEMS)
+    Math.min(4 * ownLimit, MAX_RETAINED_ITEMS),
+    0,
+    maxBytes
   )
   if (
     items === state.items &&
