@@ -38,7 +38,7 @@ import { useResourcePtyActions } from './pty/use-resource-pty-actions'
 import { useResourceMemorySnapshot } from './use-resource-memory-snapshot'
 import { useStatusBarOrcaMemory } from './use-status-bar-orca-memory'
 import { acceptMemorySnapshot } from './accept-memory-snapshot'
-import { orcaOwnerMemory } from './popover/resource-owner-split'
+import { orcaMemorySampleOf } from './popover/resource-owner-split'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { isStatusBarMemoryShown } from '../../../../../shared/diagnostics/status-bar-memory-settings'
 import { trackResourceManagerOpen } from './resource-manager-open-request'
@@ -85,9 +85,7 @@ export function useResourceUsageStatusController() {
   const orcaMemoryShown = showStatusBarMemory && !isWebClientLocation()
   const orcaMemory = useStatusBarOrcaMemory({
     enabled: orcaMemoryShown,
-    sample: snapshot
-      ? { bytes: orcaOwnerMemory(snapshot), collectedAt: snapshot.collectedAt }
-      : null,
+    sample: snapshot ? orcaMemorySampleOf(snapshot) : null,
     onSnapshot: acceptMemorySnapshot
   })
   const localPtyInventory = useResourceSessionInventory(workspaceSessionReady, ptyViewActive, true)
